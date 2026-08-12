@@ -1,0 +1,6 @@
+;; arturo-ffi package info
+;;
+;; entry: the package entry point (defaults to main.art)
+
+entry: 'main
+version: 0.1.0

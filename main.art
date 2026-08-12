@@ -1,0 +1,458 @@
+;===========================================================
+; arturo-ffi - generic FFI adapter for Arturo
+;
+; A signature-driven bridge between Arturo values and any C
+; library's ABI, through the bundled native adapter
+; (native/ffi_adapter.c, built as libarturo_ffi.dylib).
+;
+; Every foreign call costs exactly ONE `call.external` crossing:
+; the adapter performs the real native call through libffi and
+; returns ints/bools/pointers directly (x0) or floating/string/
+; struct results as text in a static buffer.
+;
+; Type specifiers used throughout are plain strings:
+;   "void" "bool" "i8" "u8" "i16" "u16" "i32" "u32"
+;   "i64" "u64" "f32" "f64" "ptr" "str"
+;   <StructName>            (struct by value, see ffiStructs)
+;   "<elem>[<count>]"       (fixed array, e.g. "f32[4]", "str[32]")
+;
+; A call target is the string:
+;   "Lib::Symbol|retType|argType,..."
+; where "Lib::" is an optional library name or path. An absent
+; prefix means "look the symbol up in the main program".
+;
+; Two layers are exposed:
+;   - low-level primitives (ffiRawCall, ffiEncodeArgs, ...) that
+;     a binding generator composes into per-arity functions
+;   - a high-level ffi.call for one-off / exploratory use
+;
+; Built-in convenience: Arturo's native :color value passed to a
+; struct named "Color" is coerced to {r g b a}; a block [x y] is
+; coerced to any struct's positional fields.
+;===========================================================
+
+;-----------------------------------------------------------
+; Native adapter discovery
+;-----------------------------------------------------------
+
+ffiNativeNames: [
+    "native/libarturo_ffi.dylib"
+    "native/libarturo_ffi.so"
+    "native/libarturo_ffi.dll"
+    "ffi/native/libarturo_ffi.dylib"
+    "ffi/native/libarturo_ffi.so"
+    "ffi/native/libarturo_ffi.dll"
+    "libarturo_ffi.dylib"
+]
+
+ffiState: #[adapterLib: null]
+
+ffiFindAdapter: function [] [
+    envKeys: keys env
+    if contains? envKeys "ARTURO_FFI_NATIVE" [
+        e: get env "ARTURO_FFI_NATIVE"
+        if not? (null = e) -> return e
+    ]
+    loop ffiNativeNames 'cand [
+        if exists? cand -> return cand
+    ]
+    return null
+]
+
+ffiLoadAdapter: function [] [
+    if not? (null = ffiState\adapterLib) -> return true
+    p: ffiFindAdapter
+    if null = p [
+        panic "arturo-ffi: native adapter not found. Set ARTURO_FFI_NATIVE to its path."
+    ]
+    ffiState\adapterLib: p
+    return true
+]
+
+;-----------------------------------------------------------
+; Low-level raw calls (one crossing each)
+;-----------------------------------------------------------
+
+ffiRawCall: function [target args] [
+    ffiRawReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_call @[target args]
+]
+
+ffiRawCallS: function [target args] [
+    ffiRawSReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :string 'adapter_call @[target args]
+]
+
+ffiError: function [] [
+    ffiErrReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :string 'adapter_error @[]
+]
+
+ffiSizeof: function [typeSig] [
+    ffiSzReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_sizeof @[typeSig]
+]
+
+ffiAdapterVersion: function [] [
+    ffiVerReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_version @[]
+]
+
+;-----------------------------------------------------------
+; Text-protocol helpers
+;-----------------------------------------------------------
+
+ffiEscape: function [s] [
+    r: replace s "\\" "\\\\"
+    r: replace r "\"" "\\\""
+    r: replace r "\n" "\\n"
+    r: replace r "\t" "\\t"
+    return r
+]
+
+ffiUnescape: function [s] [
+    ; unescape `\\` first (via a sentinel) so `\\n` is backslash+n, not newline
+    r: replace s "\\\\" "<<BS>>"
+    r: replace r "\\n" "\n"
+    r: replace r "\\t" "\t"
+    r: replace r "\\\"" "\""
+    r: replace r "<<BS>>" "\\"
+    return r
+]
+
+ffiUnquote: function [s] [
+    ; s is a quoted protocol string: "..." -> unescaped content
+    if (size s) >= 2 [
+        if and? ((to :string (s\0)) = "\"") ((to :string (s\[(size s)-1])) = "\"") [
+            return ffiUnescape (slice s 1 (size s) - 2)
+        ]
+    ]
+    return s
+]
+
+ffiSplitTop: function [s sep] [
+    ; split s on sep at nesting depth 0 ({} [] and "" respected)
+    result: []
+    current: ""
+    depth: 0
+    instr: false
+    i: 0
+    n: size s
+    while [i < n] [
+        c: to :string (s\[i])
+        if c = "\"" [
+            instr: not? instr
+        ]
+        if not? instr [
+            if c = "{" -> depth: depth + 1
+            if c = "}" -> depth: depth - 1
+            if c = "[" -> depth: depth + 1
+            if c = "]" -> depth: depth - 1
+        ]
+        splitHere: false
+        if c = sep [
+            if not? instr [
+                if depth = 0 [ splitHere: true ]
+            ]
+        ]
+        if splitHere [
+            result: result ++ @[current]
+            current: ""
+        ]
+        if not? splitHere [
+            current: current ++ c
+        ]
+        i: i + 1
+    ]
+    if not? (empty? current) -> result: result ++ @[current]
+    return result
+]
+
+;-----------------------------------------------------------
+; Value encoding (Arturo value -> protocol text)
+;-----------------------------------------------------------
+
+ffiBoolStr: function [value] [
+    ; bool arguments are passed as logicals; ints 0/1 also accepted
+    (if value -> "1") ?? "0"
+]
+
+ffiScalarKind: function [typeSpec] [
+    ; returns one of: "int" "float" "ptr" "str" "bool" "struct" "array" "strbuf" "void"
+    if contains? typeSpec "[" [
+        elem: first (split.by: "[" typeSpec)
+        if elem = "str" -> return "strbuf"
+        return "array"
+    ]
+    case typeSpec [
+        "void" -> return "void"
+        "bool" -> return "bool"
+        "i8"   -> return "int"
+        "u8"   -> return "int"
+        "i16"  -> return "int"
+        "u16"  -> return "int"
+        "i32"  -> return "int"
+        "u32"  -> return "int"
+        "i64"  -> return "int"
+        "u64"  -> return "int"
+        "f32"  -> return "float"
+        "f64"  -> return "float"
+        "ptr"  -> return "ptr"
+        "str"  -> return "str"
+    ]
+    return "struct"
+]
+
+ffiElemType: function [typeSpec] [
+    first (split.by: "[" typeSpec)
+]
+
+; Arturo :color / [x y] / [r g b] accepted anywhere a C struct is.
+; Locals are uniquely prefixed: this VM leaks function locals.
+
+ffiHexMap: #[
+    "0": 0 "1": 1 "2": 2 "3": 3 "4": 4
+    "5": 5 "6": 6 "7": 7 "8": 8 "9": 9
+    "A": 10 "B": 11 "C": 12 "D": 13 "E": 14 "F": 15
+    "a": 10 "b": 11 "c": 12 "d": 13 "e": 14 "f": 15
+]
+
+ffiHexByte: function [ffhS] [
+    ffhA: to :string ffhS\0
+    ffhB: to :string ffhS\1
+    return (((get ffiHexMap ffhA) * 16) + (get ffiHexMap ffhB))
+]
+
+ffiColorFromNative: function [ffcCol] [
+    ffcS: to :string ffcCol
+    ffcHex: slice ffcS 1 (size ffcS) - 1
+    ffcR: ffiHexByte slice ffcHex 0 1
+    ffcG: ffiHexByte slice ffcHex 2 3
+    ffcB: ffiHexByte slice ffcHex 4 5
+    ffcA: 255
+    if (size ffcHex) >= 8 [
+        ffcA: ffiHexByte slice ffcHex 6 7
+    ]
+    return #[r: ffcR g: ffcG b: ffcB a: ffcA]
+]
+
+ffiResolve: function [ffrV] [
+    ; [x y] is a block of words; look up the caller's bindings
+    if word? ffrV -> return var ffrV
+    if literal? ffrV -> return var ffrV
+    return ffrV
+]
+
+ffiStructFromBlock: function [ffsName ffsVals] [
+    ffsFields: get ffiStructs ffsName
+    ffsOut: #[]
+    ffsI: 0
+    loop ffsFields 'ffsF [
+        if ffsI < (size ffsVals) [
+            ffsFn: to :string ffsF\0
+            set ffsOut ffsFn (ffiResolve (ffsVals\[ffsI]))
+        ]
+        ffsI: ffsI + 1
+    ]
+    if ffsName = "Color" [
+        if not? (contains? (keys ffsOut) "a") [
+            set ffsOut "a" 255
+        ]
+    ]
+    return ffsOut
+]
+
+ffiCoerceStruct: function [ffzName ffzVal] [
+    if color? ffzVal [
+        return ffiColorFromNative ffzVal
+    ]
+    if block? ffzVal [
+        return ffiStructFromBlock ffzName ffzVal
+    ]
+    return ffzVal
+]
+
+; NOTE: `case` with a block arm body is broken in this Arturo build,
+; so array encode/decode live in helper functions with bare `return`
+; arms above them.
+ffiEncodeArray: function [typeSpec value] [
+    parts: map value 'v [ ffiEncodeValue (ffiElemType typeSpec) v ]
+    return "[" ++ (join.with: ";" parts) ++ "]"
+]
+
+ffiEncodeValue: function [typeSpec value] [
+    k: ffiScalarKind typeSpec
+    case k [
+        "void"   -> return ""
+        "bool"   -> return ffiBoolStr value
+        "int"    -> return to :string (to :integer value)
+        "float"  -> return to :string (to :floating value)
+        "ptr"    -> return to :string (to :integer value)
+        "str"    -> return "\"" ++ (ffiEscape (to :string value)) ++ "\""
+        "struct" -> return ffiEncodeStruct typeSpec value
+        "strbuf" -> return "\"" ++ (ffiEscape (to :string value)) ++ "\""
+        "array"  -> return ffiEncodeArray typeSpec value
+    ]
+    return ""
+]
+
+ffiEncodeStruct: function [name value] [
+    value: ffiCoerceStruct name value
+    fields: get ffiStructs name
+    parts: map fields 'f [
+        fname: to :string f\0
+        ftype: to :string f\1
+        fname ++ "=" ++ (ffiEncodeValue ftype (get value fname))
+    ]
+    return "{" ++ (join.with: ";" parts) ++ "}"
+]
+
+ffiEncodeArgs: function [typeSpecs values] [
+    ; encode a full argument list into protocol text
+    parts: []
+    i: 0
+    while [i < (size typeSpecs)] [
+        parts: parts ++ @[ffiEncodeValue (to :string (typeSpecs\[i])) (values\[i])]
+        i: i + 1
+    ]
+    return join.with: ";" parts
+]
+
+;-----------------------------------------------------------
+; Value decoding (protocol text -> Arturo value)
+;-----------------------------------------------------------
+
+ffiDecodeValue: function [typeSpec text] [
+    k: ffiScalarKind typeSpec
+    case k [
+        "void"   -> return null
+        "bool"   -> return (text = "1")
+        "int"    -> return to :integer text
+        "float"  -> return to :floating text
+        "ptr"    -> return to :integer text
+        "str"    -> return text
+        "struct" -> return ffiDecodeStruct typeSpec text
+        "strbuf" -> return ffiUnquote text
+        "array"  -> return ffiDecodeArray typeSpec text
+    ]
+    return text
+]
+
+ffiDecodeStruct: function [name text] [
+    fields: get ffiStructs name
+    result: #[]
+    inner: text
+    if (size text) >= 2 [
+        if (to :string (text\0)) = "{" [
+            lastIdx: (size text) - 1
+            if (to :string (text\[lastIdx])) = "}" [
+                inner: slice text 1 lastIdx - 1
+            ]
+        ]
+    ]
+    loop (ffiSplitTop inner ";") 'seg [
+        eq: index seg "="
+        if not? (null = eq) [
+            fname: slice seg 0 eq - 1
+            fval: slice seg eq + 1 (size seg) - 1
+            ftype: null
+            loop fields 'f [
+                if (to :string f\0) = fname [ ftype: f\1 ]
+            ]
+            if not? (null = ftype) [
+                set result fname (ffiDecodeValue (to :string ftype) fval)
+            ]
+        ]
+    ]
+    return result
+]
+
+ffiDecodeArray: function [typeSpec text] [
+    inner: slice text 1 (size text) - 2
+    parts: ffiSplitTop inner ";"
+    return map parts 'p [ ffiDecodeValue (ffiElemType typeSpec) p ]
+]
+
+;-----------------------------------------------------------
+; Struct definition table (filled in by a binding generator)
+;-----------------------------------------------------------
+
+ffiStructs: #[]
+
+;-----------------------------------------------------------
+; Convenience constructors
+;-----------------------------------------------------------
+
+ffiVector2: function [x y][ return #[x: x y: y] ]
+ffiVector3: function [x y z][ return #[x: x y: y z: z] ]
+ffiVector4: function [x y z w][ return #[x: x y: y z: z w: w] ]
+ffiColor: function [r g b a][ return #[r: r g: g b: b a: a] ]
+ffiRectangle: function [x y w h][ return #[x: x y: y width: w height: h] ]
+
+;-----------------------------------------------------------
+; High-level call (one-off / exploratory use)
+;-----------------------------------------------------------
+
+; Expand a struct NAME into its full inline signature using ffiStructs.
+; Structs are referenced by name in the high-level API; the adapter
+; sees the expanded form.
+ffiStructSig: function [ffsgName] [
+    ffsgFields: get ffiStructs ffsgName
+    ffsgParts: map ffsgFields 'ffsgF [
+        (to :string ffsgF\0) ++ ":" ++ (ffiFieldSig (to :string ffsgF\1))
+    ]
+    return ffsgName ++ "{" ++ (join.with: ";" ffsgParts) ++ "}"
+]
+
+; Expand one field type (scalar / array / nested struct) to a signature
+ffiFieldSig: function [ffsgType] [
+    if contains? ffsgType "[" [
+        ffsgClean: replace ffsgType "]" ""
+        ffsgSides: split.by: "[" ffsgClean
+        ffsgElem: ffsgSides\0
+        ffsgCount: ffsgSides\1
+        if contains? (keys ffiStructs) ffsgElem [
+            return (ffiStructSig ffsgElem) ++ "[" ++ ffsgCount ++ "]"
+        ]
+        return ffsgElem ++ "[" ++ ffsgCount ++ "]"
+    ]
+    if contains? (keys ffiStructs) ffsgType [ return ffiStructSig ffsgType ]
+    return ffsgType
+]
+
+ffiExpandSpec: function [ffsgSpec] [
+    if contains? (keys ffiStructs) ffsgSpec [ return ffiStructSig ffsgSpec ]
+    return ffsgSpec
+]
+
+ffiAsBool: function [v] [
+    ; bool C returns come back as 0/1; compare here so generated
+    ; facades do not need a local (this VM leaks function locals)
+    return (v = 1)
+]
+
+; ffiCall "m" "cos" "f64" ["f64"] @[0.0]        => 1.0
+; ffiCall "probe" "vec2_len" "f32" ["Vec2"] @[#[x: 3.0 y: 4.0]]
+;   (struct types are referenced by name, registered in ffiStructs)
+ffiCall: function [ffclLib ffclSym ffclRet ffclSigs ffclArgs] [
+    ffclRetSig: ffiExpandSpec ffclRet
+    ffclSigParts: map ffclSigs 'ffclS [ ffiExpandSpec (to :string ffclS) ]
+    ffclTarget: ffclLib ++ "::" ++ ffclSym ++ "|" ++ ffclRetSig ++ "|" ++ (join.with: "," ffclSigParts)
+    ffclEnc: ffiEncodeArgs ffclSigs ffclArgs
+    ffclK: ffiScalarKind ffclRet
+    case ffclK [
+        "void"  -> return null
+        "bool"  -> return ((ffiRawCall ffclTarget ffclEnc) = 1)
+        "int"   -> return (ffiRawCall ffclTarget ffclEnc)
+        "ptr"   -> return (ffiRawCall ffclTarget ffclEnc)
+        "str"   -> return (ffiRawCallS ffclTarget ffclEnc)
+        "float" -> return (to :floating (ffiRawCallS ffclTarget ffclEnc))
+    ]
+    return (ffiDecodeValue ffclRet (ffiRawCallS ffclTarget ffclEnc))
+]
+
+;-----------------------------------------------------------
+; Version info
+;-----------------------------------------------------------
+
+ffiVersion: "0.1.0"

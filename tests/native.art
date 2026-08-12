@@ -1,0 +1,79 @@
+;===========================================================
+; native.art
+;
+; Low-level raw calls and sizeof checks through the adapter,
+; against the C probe library. Exercises the exact primitives
+; a binding generator composes, without any generator.
+;===========================================================
+
+import "ffi"
+
+; struct names used when decoding struct returns
+ffiStructs: #[
+    "Vec2": [[x "f32"] [y "f32"]]
+    "Color": [[r "u8"] [g "u8"] [b "u8"] [a "u8"]]
+    "Vec4": [[m "f32[4]"]]
+    "Bone": [[name "str[32]"] [parent "i32"]]
+]
+
+t: #[failures: 0]
+
+check: function [label got expected] [
+    if got = expected [
+        print ["PASS" label]
+    ]
+    if not? (got = expected) [
+        print ["FAIL" label "got:" got "expected:" expected]
+        t\failures: t\failures + 1
+    ]
+]
+
+do [
+    ; raw integer return (x0)
+    check "raw probe_add" (ffiRawCall "tests/libcprobe.dylib::probe_add|i32|i32,i32" "2;3") 5
+    check "raw probe_sum3" (ffiRawCall "tests/libcprobe.dylib::probe_sum3|i32|i32,i32,i32" "1;2;3") 6
+    check "raw probe_strlen" (ffiRawCall "tests/libcprobe.dylib::probe_strlen|i32|str" "\"hello\"") 5
+
+    ; raw float return (text in static buffer)
+    check "raw probe_half" (ffiRawCallS "tests/libcprobe.dylib::probe_half|f32|f32" "7.0") "3.5"
+
+    ; raw struct return -> decode
+    txt: (ffiRawCallS "tests/libcprobe.dylib::probe_make_vec2|Vec2{x:f32;y:f32}|f32,f32" "3.0;4.0")
+    check "raw struct return text" txt "{x=3;y=4}"
+    v2: ffiDecodeStruct "Vec2" txt
+    check "raw struct decode x" (to :string v2\x) "3.0"
+    check "raw struct decode y" (to :string v2\y) "4.0"
+
+    ; encode args + struct argument
+    check "raw vec2_len" (ffiRawCallS "tests/libcprobe.dylib::probe_vec2_len|f32|Vec2{x:f32;y:f32}" (ffiEncodeArgs ["Vec2"] @[#[x: 3.0 y: 4.0]])) "5"
+
+    ; encode a nested-struct argument with the same primitives a generator emits
+    check "raw bone_parent" (ffiRawCall "tests/libcprobe.dylib::probe_bone_parent|i32|Bone{name:str[32];parent:i32}" (ffiEncodeArgs ["Bone"] @[#[name: "root" parent: 9]])) 9
+
+    ; color round-trip: pack then unpack
+    packed: (ffiRawCall "tests/libcprobe.dylib::probe_color_to_int|u32|Color{r:u8;g:u8;b:u8;a:u8}" (ffiEncodeArgs ["Color"] @[#[r: 255 g: 0 b: 0 a: 255]]))
+    check "raw color_to_int" packed 4278190335
+    colTxt: (ffiRawCallS "tests/libcprobe.dylib::probe_int_to_color|Color{r:u8;g:u8;b:u8;a:u8}|u32" (to :string packed))
+    col: ffiDecodeStruct "Color" colTxt
+    check "raw int_to_color r" (to :string col\r) "255"
+    check "raw int_to_color b" (to :string col\b) "0"
+
+    ; sizeof: the ABI verification hook
+    check "sizeof Vec2" (ffiSizeof "Vec2{x:f32;y:f32}") 8
+    check "sizeof Color" (ffiSizeof "Color{r:u8;g:u8;b:u8;a:u8}") 4
+    check "sizeof Vec4 (array field)" (ffiSizeof "Vec4{m:f32[4]}") 16
+    check "sizeof Bone (str[32])" (ffiSizeof "Bone{name:str[32];parent:i32}") 36
+    check "sizeof nested Camera" (ffiSizeof "Camera{pos:Vec3{x:f32;y:f32;z:f32};up:Vec3{x:f32;y:f32;z:f32};fovy:f32;proj:i32}") 32
+
+    ; adapter metadata
+    check "adapter version" (ffiAdapterVersion) 2
+]
+
+print "-------------------------------------"
+if t\failures = 0 [
+    print "native: all tests passed"
+]
+if not? (t\failures = 0) [
+    print ["native:" t\failures "failures"]
+    panic "native: FAILED"
+]

@@ -1,0 +1,9 @@
+# build artifacts
+native/*.dylib
+native/*.so
+native/*.dll
+tests/*.dylib
+tests/*.so
+tests/cprobe
+
+.DS_Store

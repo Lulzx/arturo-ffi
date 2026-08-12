@@ -1,0 +1,71 @@
+;===========================================================
+; structs.art
+;
+; Round-trips struct encode/decode through the ffi core and
+; checks the expected text-protocol shapes. No native calls.
+;===========================================================
+
+import "ffi"
+
+ffiStructs: #[
+    "Vec2": [[x "f32"] [y "f32"]]
+    "Vec3": [[x "f32"] [y "f32"] [z "f32"]]
+    "Color": [[r "u8"] [g "u8"] [b "u8"] [a "u8"]]
+    "Camera": [[pos "Vec3"] [up "Vec3"] [fovy "f32"] [proj "i32"]]
+    "Vec4": [[m "f32[4]"]]
+    "Bone": [[name "str[32]"] [parent "i32"]]
+]
+
+t: #[failures: 0]
+
+check: function [label got expected] [
+    if got = expected [
+        print ["PASS" label]
+    ]
+    if not? (got = expected) [
+        print ["FAIL" label "got:" got "expected:" expected]
+        t\failures: t\failures + 1
+    ]
+]
+
+do [
+    check "encode Vec2" (ffiEncodeStruct "Vec2" #[x: 1.5 y: 2.5]) "{x=1.5;y=2.5}"
+    check "encode Vec2 from block" (ffiEncodeStruct "Vec2" [1.5 2.5]) "{x=1.5;y=2.5}"
+    check "encode Color" (ffiEncodeStruct "Color" #[r: 230 g: 41 b: 55 a: 255]) "{r=230;g=41;b=55;a=255}"
+    check "encode Color default alpha" (ffiEncodeStruct "Color" [230 41 55]) "{r=230;g=41;b=55;a=255}"
+    check "encode Color from :color" (ffiEncodeStruct "Color" #FF0000) "{r=255;g=0;b=0;a=255}"
+    check "encode nested Camera" (ffiEncodeStruct "Camera" #[pos: #[x: 1.0 y: 2.0 z: 3.0] up: #[x: 0.0 y: 1.0 z: 0.0] fovy: 45.0 proj: 0]) "{pos={x=1.0;y=2.0;z=3.0};up={x=0.0;y=1.0;z=0.0};fovy=45.0;proj=0}"
+    check "encode Vec4 array" (ffiEncodeStruct "Vec4" #[m: [1.0 2.0 3.0 4.0]]) "{m=[1.0;2.0;3.0;4.0]}"
+    check "encode Bone strbuf" (ffiEncodeStruct "Bone" #[name: "root" parent: 0]) "{name=\"root\";parent=0}"
+
+    v2: ffiDecodeStruct "Vec2" "{x=1.5;y=2.5}"
+    check "decode Vec2 x" (to :string v2\x) "1.5"
+    check "decode Vec2 y" (to :string v2\y) "2.5"
+
+    col: ffiDecodeStruct "Color" "{r=230;g=41;b=55;a=255}"
+    check "decode Color g" (to :string col\g) "41"
+
+    cam: ffiDecodeStruct "Camera" "{pos={x=1.0;y=2.0;z=3.0};up={x=0.0;y=1.0;z=0.0};fovy=45.0;proj=0}"
+    check "decode Camera pos.z" (to :string cam\pos\z) "3.0"
+
+    v4: ffiDecodeStruct "Vec4" "{m=[1.0;2.0;3.0;4.0]}"
+    check "decode Vec4 m[2]" (to :string v4\m\2) "3.0"
+
+    bone: ffiDecodeStruct "Bone" "{name=\"root\";parent=7}"
+    check "decode Bone name" bone\name "root"
+    check "decode Bone parent" (to :string bone\parent) "7"
+
+    check "decode f64" (to :string (ffiDecodeValue "f64" "4.5")) "4.5"
+    check "decode i32" (to :string (ffiDecodeValue "i32" "42")) "42"
+    check "decode bool" (to :string (ffiDecodeValue "bool" "1")) "true"
+    check "decode str" (ffiDecodeValue "str" "hi") "hi"
+]
+
+print "-------------------------------------"
+if t\failures = 0 [
+    print "structs: all tests passed"
+]
+if not? (t\failures = 0) [
+    print ["structs:" t\failures "failures"]
+    panic "structs: FAILED"
+]

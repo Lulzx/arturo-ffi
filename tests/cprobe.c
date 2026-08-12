@@ -1,0 +1,69 @@
+/*
+ * arturo-ffi C probe library
+ *
+ * A tiny shared library with a known ABI, used to test the adapter's
+ * struct-by-value arguments and returns, arrays, char buffers, and
+ * multi-argument calls without depending on any particular platform
+ * library. Build with `make probe`.
+ */
+
+#include <string.h>
+#include <math.h>
+
+typedef struct { float x, y; } Vec2;
+
+typedef struct { unsigned char r, g, b, a; } Color;
+
+typedef struct { float m[4]; } Vec4;
+
+typedef struct { char name[32]; int parent; } Bone;
+
+int probe_add(int a, int b) { return a + b; }
+
+int probe_sum3(int a, int b, int c) { return a + b + c; }
+
+float probe_half(float x) { return x / 2.0f; }
+
+double probe_double(double x) { return x * 2.0; }
+
+int probe_strlen(const char *s) { return (int)strlen(s); }
+
+int probe_streq(const char *a, const char *b) { return strcmp(a, b) == 0; }
+
+void probe_noop(void) { }
+
+Vec2 probe_make_vec2(float x, float y) {
+    Vec2 v;
+    v.x = x;
+    v.y = y;
+    return v;
+}
+
+float probe_vec2_len(Vec2 v) { return sqrtf(v.x * v.x + v.y * v.y); }
+
+Vec2 probe_vec2_add(Vec2 a, Vec2 b) {
+    Vec2 v;
+    v.x = a.x + b.x;
+    v.y = a.y + b.y;
+    return v;
+}
+
+unsigned int probe_color_to_int(Color c) {
+    return ((unsigned int)c.r << 24) | ((unsigned int)c.g << 16)
+         | ((unsigned int)c.b << 8) | (unsigned int)c.a;
+}
+
+Color probe_int_to_color(unsigned int packed) {
+    Color c;
+    c.r = (unsigned char)(packed >> 24);
+    c.g = (unsigned char)(packed >> 16);
+    c.b = (unsigned char)(packed >> 8);
+    c.a = (unsigned char)packed;
+    return c;
+}
+
+float probe_vec4_sum(Vec4 v) { return v.m[0] + v.m[1] + v.m[2] + v.m[3]; }
+
+int probe_bone_parent(Bone b) { return b.parent; }
+
+int probe_bone_namelen(Bone b) { return (int)strlen(b.name); }

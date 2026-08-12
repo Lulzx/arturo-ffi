@@ -1,0 +1,23 @@
+;===========================================================
+; libc.art - hello world for arturo-ffi
+;
+; Calls into the system math library (libm) with the high-level
+; ffiCall, then into the bundled C probe library with structs.
+; No generator, no wrapper code: just the protocol.
+;===========================================================
+
+import "ffi"
+
+ffiStructs: #[
+    "Vec2": [[x "f32"] [y "f32"]]
+]
+
+do [
+    print ["cos(0.0)        =" (ffiCall "m" "cos" "f64" ["f64"] @[0.0])]
+    print ["sqrt(81.0)      =" (ffiCall "m" "sqrt" "f64" ["f64"] @[81.0])]
+    print ["pow(2.0, 16.0)  =" (ffiCall "m" "pow" "f64" ["f64" "f64"] @[2.0 16.0])]
+    print ["probe_add(2, 3) =" (ffiCall "tests/libcprobe.dylib" "probe_add" "i32" ["i32" "i32"] @[2 3])]
+
+    v: ffiCall "tests/libcprobe.dylib" "probe_make_vec2" "Vec2" ["f32" "f32"] @[3.0 4.0]
+    print ["probe_make_vec2 =" v]
+]
