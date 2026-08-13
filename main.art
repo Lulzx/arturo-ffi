@@ -104,9 +104,9 @@ ffiRawCallS: function [ffSTarget ffSArgs] [
 ; C probe library built by `make probe` (extension is OS-specific)
 ffiProbeLib: function [] [
     ffOs: to :string (sys\os)
-    if ffOs = "Linux" [ return "tests/libcprobe.so" ]
-    if ffOs = "Windows" [ return "tests/libcprobe.dll" ]
-    return "tests/libcprobe.dylib"
+    if ffOs = "Linux" [ return "./tests/libcprobe.so" ]
+    if ffOs = "Windows" [ return ".\\tests\\libcprobe.dll" ]
+    return "./tests/libcprobe.dylib"
 ]
 
 ffiError: function [] [
