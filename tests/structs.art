@@ -59,6 +59,12 @@ do [
     check "decode i32" (to :string (ffiDecodeValue "i32" "42")) "42"
     check "decode bool" (to :string (ffiDecodeValue "bool" "1")) "true"
     check "decode str" (ffiDecodeValue "str" "hi") "hi"
+    check "unescape sentinel text" (ffiUnescape "literal<<BS>>text") "literal<<BS>>text"
+    check "unescape escaped slash-n" (ffiUnescape "\\\\n") "\\n"
+
+    quoted: ffiSplitTop "name=\"a\\\";b\";parent=7" ";"
+    check "escaped quote split count" (size quoted) 2
+    check "escaped quote split value" quoted\0 "name=\"a\\\";b\""
 ]
 
 print "-------------------------------------"

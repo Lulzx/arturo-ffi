@@ -40,6 +40,8 @@
 
 #include <dlfcn.h>
 #include <stdint.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +49,10 @@
 #include "ffi.h"
 
 #define ADAPTER_VERSION 3
+#define MAX_CALL_ARGS 64
+#define MAX_ARRAY_ELEMENTS 65536
+#define MAX_CACHED_CALLS 256
+#define CALL_HASH_BUCKETS 257
 
 /* ------------------------------------------------------------------ */
 /* Static state (valid for the lifetime of one loaded instance)       */
@@ -213,9 +219,9 @@ enum {
 };
 
 typedef struct Type Type;
+static void type_free(Type *t);
 struct Type {
     int scalar;          /* TK_* when scalar; -1 for struct/array */
-    int nelem;           /* >1 for fixed arrays */
     int elem_count;      /* array length */
     int is_strbuf;       /* fixed-size char buffer (string semantics) */
     int size;            /* byte size */
@@ -277,13 +283,14 @@ static int primitive_align(int scalar) {
 }
 
 static int align_up(int x, int a) {
+    if (x < 0 || a <= 0 || x > INT_MAX - (a - 1)) return -1;
     return (x + a - 1) & ~(a - 1);
 }
 
 static Type *type_new(void) {
     Type *t = calloc(1, sizeof(Type));
+    if (!t) return NULL;
     t->scalar = -1;
-    t->nelem = 1;
     return t;
 }
 
@@ -324,10 +331,28 @@ static int scalar_token(const char *tok) {
 static Type *parse_type(const char **pp);
 static Type *parse_type_maybe_array(const char **pp);
 
+static int parse_array_count(const char **pp, int *out) {
+    const char *p = *pp;
+    unsigned value = 0;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned digit = (unsigned)(*p - '0');
+        if (value > (MAX_ARRAY_ELEMENTS - digit) / 10u) return 0;
+        value = value * 10u + digit;
+        p++;
+    }
+    if (value == 0 || value > MAX_ARRAY_ELEMENTS) return 0;
+    *out = (int)value;
+    *pp = p;
+    return 1;
+}
+
 /* Parse struct fields after '{': name:type;name:type;...} */
 static Type *parse_struct_body(const char **pp, const char *sname) {
     Type *t = type_new();
+    if (!t) return NULL;
     t->name = strdup(sname);
+    if (!t->name) { type_free(t); return NULL; }
     t->nfields = 0;
     t->fields = NULL;
     int cap = 0;
@@ -335,22 +360,26 @@ static Type *parse_struct_body(const char **pp, const char *sname) {
 
     for (;;) {
         if (*p == '}') { p++; break; }
-        if (*p == 0) return NULL;
+        if (*p == 0) { type_free(t); return NULL; }
 
         /* field name */
         char fname[256];
         p = type_token(p, fname, sizeof(fname));
-        if (*p != ':') return NULL;
+        if (*p != ':') { type_free(t); return NULL; }
         p++;
         /* field type */
         Type *ft = parse_type_maybe_array(&p);
-        if (!ft) return NULL;
+        if (!ft) { type_free(t); return NULL; }
 
         if (t->nfields >= cap) {
+            if (cap > INT_MAX / 2) { type_free(t); return NULL; }
             cap = cap ? cap * 2 : 8;
-            t->fields = realloc(t->fields, sizeof(*t->fields) * cap);
+            void *grown = realloc(t->fields, sizeof(*t->fields) * (size_t)cap);
+            if (!grown) { type_free(t); return NULL; }
+            t->fields = grown;
         }
         t->fields[t->nfields].name = strdup(fname);
+        if (!t->fields[t->nfields].name) { type_free(ft); type_free(t); return NULL; }
         t->fields[t->nfields].type = ft;
         t->nfields++;
 
@@ -364,20 +393,25 @@ static Type *parse_struct_body(const char **pp, const char *sname) {
     for (int i = 0; i < t->nfields; i++) {
         int fa = t->fields[i].type->align;
         int fs = t->fields[i].type->size;
+        if (fa <= 0 || fs < 0) { type_free(t); return NULL; }
         if (fa > max_align) max_align = fa;
         offset = align_up(offset, fa);
+        if (offset < 0 || fs > INT_MAX - offset) { type_free(t); return NULL; }
         t->fields[i].offset = offset;
         offset += fs;
     }
     t->size = align_up(offset, max_align);
+    if (t->size < 0) { type_free(t); return NULL; }
     t->align = max_align;
 
     /* build libffi type */
-    ffi_type **elems = calloc(t->nfields + 1, sizeof(ffi_type *));
+    ffi_type **elems = calloc((size_t)t->nfields + 1u, sizeof(ffi_type *));
+    if (!elems) { type_free(t); return NULL; }
     for (int i = 0; i < t->nfields; i++)
         elems[i] = t->fields[i].type->ftype;
     elems[t->nfields] = NULL;
     t->ftype = calloc(1, sizeof(ffi_type));
+    if (!t->ftype) { free(elems); type_free(t); return NULL; }
     t->ftype->size = (size_t)t->size;
     t->ftype->alignment = (unsigned short)t->align;
     t->ftype->type = FFI_TYPE_STRUCT;
@@ -386,17 +420,22 @@ static Type *parse_struct_body(const char **pp, const char *sname) {
 }
 
 static Type *parse_array(Type *elem, int count) {
+    if (!elem || count <= 0 || count > MAX_ARRAY_ELEMENTS ||
+        elem->size < 0 || (elem->size && count > INT_MAX / elem->size))
+        return NULL;
     Type *t = type_new();
+    if (!t) return NULL;
     t->elem = elem;
     t->elem_count = count;
-    t->nelem = count;
     t->align = elem->align;
     t->size = elem->size * count;
     /* represent the array as a libffi struct of `count` elements */
-    ffi_type **elems = calloc(count + 1, sizeof(ffi_type *));
+    ffi_type **elems = calloc((size_t)count + 1u, sizeof(ffi_type *));
+    if (!elems) { type_free(t); return NULL; }
     for (int i = 0; i < count; i++) elems[i] = elem->ftype;
     elems[count] = NULL;
     t->ftype = calloc(1, sizeof(ffi_type));
+    if (!t->ftype) { free(elems); type_free(t); return NULL; }
     t->ftype->size = (size_t)t->size;
     t->ftype->alignment = (unsigned short)t->align;
     t->ftype->type = FFI_TYPE_STRUCT;
@@ -412,6 +451,7 @@ static Type *parse_type(const char **pp) {
     int sc = scalar_token(tok);
     if (sc >= 0) {
         Type *t = type_new();
+        if (!t) return NULL;
         t->scalar = sc;
         t->size = primitive_size(sc);
         t->align = primitive_align(sc);
@@ -440,11 +480,12 @@ static Type *parse_type_maybe_array(const char **pp) {
     if (*p == '[') {
         p++;
         const char *q = p;
-        int n = (int)parse_i64(&q);
-        if (*q == ']') {
+        int n = 0;
+        if (parse_array_count(&q, &n) && *q == ']') {
             if (t->scalar == TK_STR) {
                 /* fixed-size character buffer, string semantics */
                 ffi_type **elems = calloc((size_t)n + 1, sizeof(ffi_type *));
+                if (!elems) { type_free(t); return NULL; }
                 for (int i = 0; i < n; i++) elems[i] = &ffi_type_uint8;
                 elems[n] = NULL;
                 t->is_strbuf = 1;
@@ -452,6 +493,7 @@ static Type *parse_type_maybe_array(const char **pp) {
                 t->size = n;
                 t->align = 1;
                 t->ftype = calloc(1, sizeof(ffi_type));
+                if (!t->ftype) { free(elems); type_free(t); return NULL; }
                 t->ftype->size = (size_t)n;
                 t->ftype->alignment = 1;
                 t->ftype->type = FFI_TYPE_STRUCT;
@@ -460,6 +502,7 @@ static Type *parse_type_maybe_array(const char **pp) {
                 return t;
             }
             Type *arr = parse_array(t, n);
+            if (!arr) type_free(t);
             *pp = q + 1;
             return arr;
         }
@@ -511,7 +554,8 @@ static int parse_array_value(const char **pp, Type *type, unsigned char *dst) {
         if (i > 0) {
             if (*p == ';') p++;
         }
-        if (!parse_value(&p, type->elem, dst + (size_t)i * type->elem->size))
+        if (!parse_value(&p, type->elem,
+                         dst + (size_t)i * (size_t)type->elem->size))
             return 0;
     }
     if (*p != ']') return 0;
@@ -587,7 +631,7 @@ static int parse_value(const char **pp, Type *type, unsigned char *dst) {
     if (type->is_strbuf)
         return parse_strbuf_value(pp, type, dst);
 
-    if (type->nelem > 1)
+    if (type->elem)
         return parse_array_value(pp, type, dst);
 
     switch (type->scalar) {
@@ -636,57 +680,56 @@ static int parse_value(const char **pp, Type *type, unsigned char *dst) {
 
 static int format_value(unsigned char *src, Type *type, char *out, int cap);
 
+static int append_format(char *out, int cap, int *used, const char *fmt, ...) {
+    if (!out || !used || cap <= 0 || *used < 0 || *used >= cap) return 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(out + *used, (size_t)(cap - *used), fmt, ap);
+    va_end(ap);
+    if (w < 0) return 0;
+    if (w >= cap - *used) { *used = cap - 1; return 0; }
+    *used += w;
+    return 1;
+}
+
 static int format_struct_value(unsigned char *src, Type *type, char *out, int cap) {
     int n = 0;
-    int w = snprintf(out, (size_t)cap, "{");
-    if (w < 0) return -1;
-    n += w;
+    if (!append_format(out, cap, &n, "{")) return n;
     for (int i = 0; i < type->nfields; i++) {
-        if (i > 0) {
-            w = snprintf(out + n, (size_t)(cap - n), ";");
-            n += w;
-        }
-        w = snprintf(out + n, (size_t)(cap - n), "%s=", type->fields[i].name);
-        n += w;
+        if (i > 0 && !append_format(out, cap, &n, ";")) return n;
+        if (!append_format(out, cap, &n, "%s=", type->fields[i].name)) return n;
         int k = format_value(src + type->fields[i].offset, type->fields[i].type,
                              out + n, cap - n);
-        if (k < 0) return -1;
         n += k;
+        if (n >= cap - 1) return cap - 1;
     }
-    w = snprintf(out + n, (size_t)(cap - n), "}");
-    n += w;
+    append_format(out, cap, &n, "}");
     return n;
 }
 
 static int format_array_value(unsigned char *src, Type *type, char *out, int cap) {
     int n = 0;
-    int w = snprintf(out, (size_t)cap, "[");
-    if (w < 0) return -1;
-    n += w;
+    if (!append_format(out, cap, &n, "[")) return n;
     for (int i = 0; i < type->elem_count; i++) {
-        if (i > 0) {
-            w = snprintf(out + n, (size_t)(cap - n), ";");
-            n += w;
-        }
-        int k = format_value(src + (size_t)i * type->elem->size, type->elem,
+        if (i > 0 && !append_format(out, cap, &n, ";")) return n;
+        int k = format_value(src + (size_t)i * (size_t)type->elem->size, type->elem,
                              out + n, cap - n);
-        if (k < 0) return -1;
         n += k;
+        if (n >= cap - 1) return cap - 1;
     }
-    w = snprintf(out + n, (size_t)(cap - n), "]");
-    n += w;
+    append_format(out, cap, &n, "]");
     return n;
 }
 
 static int format_string_value(unsigned char *src, char *out, int cap) {
+    if (!out || cap <= 0) return 0;
     char *s = *(char **)src;
-    if (!s) {
-        int w = snprintf(out, (size_t)cap, "\"\"");
-        return w;
-    }
     int n = 0;
-    int w = snprintf(out, (size_t)cap, "\"");
-    n += w;
+    if (!s) {
+        append_format(out, cap, &n, "\"\"");
+        return n;
+    }
+    if (!append_format(out, cap, &n, "\"")) return n;
     for (char *c = s; *c && n < cap - 8; c++) {
         char b[4];
         if (*c == '"')      { b[0] = '\\'; b[1] = '"'; b[2] = 0; }
@@ -696,19 +739,17 @@ static int format_string_value(unsigned char *src, char *out, int cap) {
         else {
             b[0] = *c; b[1] = 0;
         }
-        w = snprintf(out + n, (size_t)(cap - n), "%s", b);
-        n += w;
+        if (!append_format(out, cap, &n, "%s", b)) return n;
     }
-    w = snprintf(out + n, (size_t)(cap - n), "\"");
-    n += w;
+    append_format(out, cap, &n, "\"");
     return n;
 }
 
 static int format_value(unsigned char *src, Type *type, char *out, int cap) {
+    if (!out || cap <= 0) return 0;
     if (type->is_strbuf) {
         int n = 0;
-        int w = snprintf(out, (size_t)cap, "\"");
-        n += w;
+        if (!append_format(out, cap, &n, "\"")) return n;
         for (int i = 0; i < type->elem_count && src[i] != 0 && n < cap - 8; i++) {
             char b[4];
             if (src[i] == '"')       { b[0] = '\\'; b[1] = '"'; b[2] = 0; }
@@ -718,35 +759,34 @@ static int format_value(unsigned char *src, Type *type, char *out, int cap) {
             else {
                 b[0] = (char)src[i]; b[1] = 0;
             }
-            w = snprintf(out + n, (size_t)(cap - n), "%s", b);
-            n += w;
+            if (!append_format(out, cap, &n, "%s", b)) return n;
         }
-        w = snprintf(out + n, (size_t)(cap - n), "\"");
-        n += w;
+        append_format(out, cap, &n, "\"");
         return n;
     }
 
+    int n = 0;
     switch (type->scalar) {
-        case TK_VOID:  return snprintf(out, (size_t)cap, "");
-        case TK_BOOL:  return snprintf(out, (size_t)cap, "%d", *(uint8_t *)src != 0);
-        case TK_I8:    return snprintf(out, (size_t)cap, "%d", *(int8_t *)src);
-        case TK_U8:    return snprintf(out, (size_t)cap, "%u", *(uint8_t *)src);
-        case TK_I16:   return snprintf(out, (size_t)cap, "%d", *(int16_t *)src);
-        case TK_U16:   return snprintf(out, (size_t)cap, "%u", *(uint16_t *)src);
-        case TK_I32:   return snprintf(out, (size_t)cap, "%d", *(int32_t *)src);
-        case TK_U32:   return snprintf(out, (size_t)cap, "%u", *(uint32_t *)src);
-        case TK_I64:   return snprintf(out, (size_t)cap, "%lld", (long long)*(int64_t *)src);
-        case TK_U64:   return snprintf(out, (size_t)cap, "%llu", (unsigned long long)*(uint64_t *)src);
+        case TK_VOID:  out[0] = 0; return 0;
+        case TK_BOOL:  append_format(out, cap, &n, "%d", *(uint8_t *)src != 0); return n;
+        case TK_I8:    append_format(out, cap, &n, "%d", *(int8_t *)src); return n;
+        case TK_U8:    append_format(out, cap, &n, "%u", *(uint8_t *)src); return n;
+        case TK_I16:   append_format(out, cap, &n, "%d", *(int16_t *)src); return n;
+        case TK_U16:   append_format(out, cap, &n, "%u", *(uint16_t *)src); return n;
+        case TK_I32:   append_format(out, cap, &n, "%d", *(int32_t *)src); return n;
+        case TK_U32:   append_format(out, cap, &n, "%u", *(uint32_t *)src); return n;
+        case TK_I64:   append_format(out, cap, &n, "%lld", (long long)*(int64_t *)src); return n;
+        case TK_U64:   append_format(out, cap, &n, "%llu", (unsigned long long)*(uint64_t *)src); return n;
         case TK_F32:
-            return snprintf(out, (size_t)cap, "%.9g", (double)*(float *)src);
+            append_format(out, cap, &n, "%.9g", (double)*(float *)src); return n;
         case TK_F64:
-            return snprintf(out, (size_t)cap, "%.17g", *(double *)src);
+            append_format(out, cap, &n, "%.17g", *(double *)src); return n;
         case TK_PTR:
-            return snprintf(out, (size_t)cap, "%llu", (unsigned long long)*(void **)src);
+            append_format(out, cap, &n, "%llu", (unsigned long long)(uintptr_t)*(void **)src); return n;
         case TK_STR:
             return format_string_value(src, out, cap);
         default:
-            if (type->nelem > 1) return format_array_value(src, type, out, cap);
+            if (type->elem) return format_array_value(src, type, out, cap);
             return format_struct_value(src, type, out, cap);
     }
 }
@@ -760,17 +800,23 @@ typedef struct CachedCall {
     char libname[512];
     char symbol[256];
     Type *ret;
-    Type *args_types[64];
+    Type *args_types[MAX_CALL_ARGS];
     int nargs;
     ffi_cif cif;
     ffi_type **at;
     void *handle;
     void *fn;
     int resolved;
+    unsigned hash;
+    struct CachedCall *hash_next;
+    struct CachedCall *prev;
     struct CachedCall *next;
 } CachedCall;
 
 static CachedCall *call_cache = NULL;
+static CachedCall *call_cache_tail = NULL;
+static CachedCall *call_hash[CALL_HASH_BUCKETS];
+static int call_cache_size = 0;
 
 static void type_free(Type *t) {
     if (!t) return;
@@ -790,26 +836,76 @@ static void type_free(Type *t) {
     free(t);
 }
 
+static unsigned target_hash(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) { h = (h ^ (unsigned char)*s++) * 16777619u; }
+    return h;
+}
+
+static void cache_free(CachedCall *c) {
+    if (!c) return;
+    free(c->target);
+    type_free(c->ret);
+    for (int i = 0; i < c->nargs; i++) type_free(c->args_types[i]);
+    free(c->at);
+    free(c);
+}
+
+static void cache_unlink(CachedCall *c) {
+    unsigned bucket = c->hash % CALL_HASH_BUCKETS;
+    CachedCall **link = &call_hash[bucket];
+    while (*link && *link != c) link = &(*link)->hash_next;
+    if (*link) *link = c->hash_next;
+    if (c->prev) c->prev->next = c->next; else call_cache = c->next;
+    if (c->next) c->next->prev = c->prev; else call_cache_tail = c->prev;
+    call_cache_size--;
+}
+
+static void cache_promote(CachedCall *c) {
+    if (c == call_cache) return;
+    if (c->prev) c->prev->next = c->next;
+    if (c->next) c->next->prev = c->prev;
+    if (c == call_cache_tail) call_cache_tail = c->prev;
+    c->prev = NULL;
+    c->next = call_cache;
+    if (call_cache) call_cache->prev = c;
+    call_cache = c;
+    if (!call_cache_tail) call_cache_tail = c;
+}
+
+static void cache_insert(CachedCall *c) {
+    unsigned bucket = c->hash % CALL_HASH_BUCKETS;
+    c->hash_next = call_hash[bucket];
+    call_hash[bucket] = c;
+    c->prev = NULL;
+    c->next = call_cache;
+    if (call_cache) call_cache->prev = c;
+    call_cache = c;
+    if (!call_cache_tail) call_cache_tail = c;
+    call_cache_size++;
+    if (call_cache_size > MAX_CACHED_CALLS) {
+        CachedCall *old = call_cache_tail;
+        cache_unlink(old);
+        cache_free(old);
+    }
+}
+
 /* Byte size of a type signature, e.g. "Color{r:u8;g:u8;b:u8;a:u8}". */
 int64_t adapter_sizeof(const char *sig) {
     if (!sig) return -1;
     const char *p = sig;
     Type *t = parse_type_maybe_array(&p);
-    if (!t) return -1;
+    if (!t || *p != 0) { type_free(t); return -1; }
     int64_t sz = t->size;
     type_free(t);
     return sz;
 }
 
 static CachedCall *cache_lookup(const char *target) {
-    CachedCall *prev = NULL;
-    for (CachedCall *c = call_cache; c; prev = c, c = c->next) {
+    unsigned hash = target_hash(target);
+    for (CachedCall *c = call_hash[hash % CALL_HASH_BUCKETS]; c; c = c->hash_next) {
         if (strcmp(c->target, target) == 0) {
-            if (prev) {
-                prev->next = c->next;
-                c->next = call_cache;
-                call_cache = c;
-            }
+            cache_promote(c);
             return c;
         }
     }
@@ -851,7 +947,7 @@ static CachedCall *cache_build(const char *target) {
     {
         const char *q = retbuf;
         ret = parse_type_maybe_array(&q);
-        if (!ret) { set_error("bad return type"); return NULL; }
+        if (!ret || *q != 0) { type_free(ret); set_error("bad return type"); return NULL; }
     }
 
     CachedCall *c = calloc(1, sizeof(CachedCall));
@@ -863,11 +959,15 @@ static CachedCall *cache_build(const char *target) {
 
     {
         const char *q = argsig;
-        while (*q && c->nargs < 64) {
-            if (*q == ',') { q++; continue; }
+        while (*q) {
+            if (c->nargs == MAX_CALL_ARGS) { set_error("too many arguments"); goto fail; }
             Type *t = parse_type_maybe_array(&q);
-            if (!t) break;
+            if (!t) { set_error("bad argument type"); goto fail; }
             c->args_types[c->nargs++] = t;
+            if (*q == 0) break;
+            if (*q != ',') { set_error("bad argument signature"); goto fail; }
+            q++;
+            if (*q == 0) { set_error("bad argument signature"); goto fail; }
         }
     }
 
@@ -879,17 +979,17 @@ static CachedCall *cache_build(const char *target) {
                                  c->ret ? c->ret->ftype : &ffi_type_void, c->at);
     if (st != FFI_OK) {
         set_error("ffi_prep_cif failed");
-        free(c->target);
-        type_free(c->ret);
-        for (i = 0; i < c->nargs; i++) type_free(c->args_types[i]);
-        free(c->at);
-        free(c);
+        cache_free(c);
         return NULL;
     }
 
-    c->next = call_cache;
-    call_cache = c;
+    c->hash = target_hash(target);
+    cache_insert(c);
     return c;
+
+fail:
+    cache_free(c);
+    return NULL;
 }
 
 static CachedCall *cache_get(const char *target) {
@@ -918,23 +1018,31 @@ int64_t adapter_call(const char *target, const char *args) {
     if (!c) return 0;
 
     unsigned char argmem[2048];
-    void *avalue[64];
+    void *avalue[MAX_CALL_ARGS];
     int used = 0;
     int i;
     for (i = 0; i < c->nargs; i++) {
         Type *t = c->args_types[i];
         unsigned char *slot;
-        if (used + t->size > (int)sizeof(argmem)) {
+        int slot_size = align_up(t->size, 8);
+        if (slot_size < 0) { set_error("argument size overflow"); return 0; }
+        if (used > (int)sizeof(argmem) - slot_size) {
             slot = arena_alloc((size_t)t->size);
             if (!slot) { set_error("arena exhausted"); return 0; }
         } else {
             slot = argmem + used;
-            used += align_up(t->size, 8);
+            used += slot_size;
         }
+        memset(slot, 0, (size_t)t->size);
         if (!parse_value(&args, t, slot)) { set_error("bad argument value"); return 0; }
         avalue[i] = slot;
-        if (*args == ';') args++;
+        if (i + 1 < c->nargs) {
+            if (*args != ';') { set_error("missing argument value"); return 0; }
+            args++;
+        }
     }
+    skipws(&args);
+    if (*args != 0) { set_error("extra argument value"); return 0; }
 
     if (!c->resolved) {
         if (c->libname[0]) {
@@ -975,7 +1083,16 @@ int64_t adapter_call(const char *target, const char *args) {
             case TK_PTR: {
                 uint64_t rv = 0;
                 ffi_call(&c->cif, (void (*)(void))c->fn, &rv, avalue);
-                return (int64_t)rv;
+                switch (ret->scalar) {
+                    case TK_BOOL: return (int64_t)(*(uint8_t *)&rv != 0);
+                    case TK_I8:   return (int64_t)*(int8_t *)&rv;
+                    case TK_U8:   return (int64_t)*(uint8_t *)&rv;
+                    case TK_I16:  return (int64_t)*(int16_t *)&rv;
+                    case TK_U16:  return (int64_t)*(uint16_t *)&rv;
+                    case TK_I32:  return (int64_t)*(int32_t *)&rv;
+                    case TK_U32:  return (int64_t)*(uint32_t *)&rv;
+                    default:      return (int64_t)rv;
+                }
             }
             case TK_F32:
             case TK_F64: {

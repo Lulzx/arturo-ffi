@@ -35,6 +35,9 @@ do [
     check "raw probe_add" (ffiRawCall (probe ++ "::probe_add|i32|i32,i32") "2;3") 5
     check "raw probe_sum3" (ffiRawCall (probe ++ "::probe_sum3|i32|i32,i32,i32") "1;2;3") 6
     check "raw probe_strlen" (ffiRawCall (probe ++ "::probe_strlen|i32|str") "\"hello\"") 5
+    check "signed i8 return" (ffiRawCall (probe ++ "::probe_neg_i8|i8|") "") 0-7
+    check "signed i16 return" (ffiRawCall (probe ++ "::probe_neg_i16|i16|") "") 0-1234
+    check "signed i32 return" (ffiRawCall (probe ++ "::probe_neg_i32|i32|") "") 0-1234567
 
     ; raw float return (text in static buffer)
     check "raw probe_half" (ffiRawCallS (probe ++ "::probe_half|f32|f32") "7.0") "3.5"
@@ -51,6 +54,14 @@ do [
 
     ; encode a nested-struct argument with the same primitives a generator emits
     check "raw bone_parent" (ffiRawCall (probe ++ "::probe_bone_parent|i32|Bone{name:str[32];parent:i32}") (ffiEncodeArgs ["Bone"] @[#[name: "root" parent: 9]])) 9
+    check "one-element array" (ffiRawCall (probe ++ "::probe_byte1|u32|Byte1{m:u8[1]}") "{m=[9]}") 9
+    largeTxt: ffiRawCallS (probe ++ "::probe_large_zero|LargeZero{m:u32[40000]}|") ""
+    check "large return remains bounded" (size largeTxt) 65535
+
+    ; malformed signatures/values must fail before invoking the target
+    check "reject malformed arg signature" (ffiRawCall (probe ++ "::probe_add|i32|i32junk,i32") "2;3") 0
+    check "reject missing argument" (ffiRawCall (probe ++ "::probe_add|i32|i32,i32") "2") 0
+    check "reject extra argument" (ffiRawCall (probe ++ "::probe_add|i32|i32,i32") "2;3;4") 0
 
     ; color round-trip: pack then unpack
     packed: (ffiRawCall (probe ++ "::probe_color_to_int|u32|Color{r:u8;g:u8;b:u8;a:u8}") (ffiEncodeArgs ["Color"] @[#[r: 255 g: 0 b: 0 a: 255]]))
@@ -74,6 +85,10 @@ do [
     check "sizeof Vec4 (array field)" (ffiSizeof "Vec4{m:f32[4]}") 16
     check "sizeof Bone (str[32])" (ffiSizeof "Bone{name:str[32];parent:i32}") 36
     check "sizeof nested Camera" (ffiSizeof "Camera{pos:Vec3{x:f32;y:f32;z:f32};up:Vec3{x:f32;y:f32;z:f32};fovy:f32;proj:i32}") 32
+    check "reject zero array" (ffiSizeof "u8[0]") 0-1
+    check "reject negative array" (ffiSizeof "u8[-1]") 0-1
+    check "reject oversized array" (ffiSizeof "u8[65537]") 0-1
+    check "reject trailing type text" (ffiSizeof "i32junk") 0-1
 
     ; adapter metadata
     check "adapter version" (ffiAdapterVersion) 3

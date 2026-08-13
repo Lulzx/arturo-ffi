@@ -17,9 +17,19 @@ typedef struct { unsigned char r, g, b, a; } Color;
 
 typedef struct { float m[4]; } Vec4;
 
+typedef struct { unsigned char m[1]; } Byte1;
+
+typedef struct { unsigned int m[40000]; } LargeZero;
+
 typedef struct { char name[32]; int parent; } Bone;
 
 int probe_add(int a, int b) { return a + b; }
+
+signed char probe_neg_i8(void) { return (signed char)-7; }
+
+short probe_neg_i16(void) { return (short)-1234; }
+
+int probe_neg_i32(void) { return -1234567; }
 
 int probe_sum3(int a, int b, int c) { return a + b + c; }
 
@@ -70,6 +80,13 @@ Color probe_int_to_color(unsigned int packed) {
 }
 
 float probe_vec4_sum(Vec4 v) { return v.m[0] + v.m[1] + v.m[2] + v.m[3]; }
+
+unsigned int probe_byte1(Byte1 v) { return v.m[0]; }
+
+LargeZero probe_large_zero(void) {
+    LargeZero v = {{0}};
+    return v;
+}
 
 int probe_bone_parent(Bone b) { return b.parent; }
 
