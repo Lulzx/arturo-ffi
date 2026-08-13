@@ -66,6 +66,9 @@ Low-level primitives (what a binding generator composes):
 | `ffiStructSig` | struct name -> full inline signature |
 | `ffiSizeof` | ABI size of a type signature |
 | `ffiError` / `ffiAdapterVersion` | diagnostics |
+| `ffiAlloc` / `ffiFree` / `ffiLoadCString` | native buffers (one integer arg) |
+| `ffiMemI` / `adapter_mem` | multi-scalar load/store via two strings |
+| `ffiLoad*` / `ffiStore*` / `ffiMemset` / `ffiCopy` | typed buffers and `char**` out-slots |
 
 High level:
 

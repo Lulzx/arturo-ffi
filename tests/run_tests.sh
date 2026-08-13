@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for t in tests/structs.art tests/libc.art tests/native.art; do
+for t in tests/structs.art tests/libc.art tests/native.art tests/buffer.art; do
     echo "==== $t ===="
     arturo "$t"
     echo

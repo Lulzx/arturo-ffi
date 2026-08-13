@@ -66,7 +66,7 @@ do [
     check "sizeof nested Camera" (ffiSizeof "Camera{pos:Vec3{x:f32;y:f32;z:f32};up:Vec3{x:f32;y:f32;z:f32};fovy:f32;proj:i32}") 32
 
     ; adapter metadata
-    check "adapter version" (ffiAdapterVersion) 2
+    check "adapter version" (ffiAdapterVersion) 3
 ]
 
 print "-------------------------------------"

@@ -437,6 +437,11 @@ ffiAsBool: function [ffV] [
     return (ffV = 1)
 ]
 
+ffiDoVoid: function [ffcvT ffcvA] [
+    ffiRawCall ffcvT ffcvA
+    return null
+]
+
 ; ffiCall "m" "cos" "f64" ["f64"] @[0.0]        => 1.0
 ; ffiCall "probe" "vec2_len" "f32" ["Vec2"] @[#[x: 3.0 y: 4.0]]
 ;   (struct types are referenced by name, registered in ffiStructs)
@@ -447,7 +452,7 @@ ffiCall: function [ffclLib ffclSym ffclRet ffclSigs ffclArgs] [
     ffclEnc: ffiEncodeArgs ffclSigs ffclArgs
     ffclK: ffiScalarKind ffclRet
     case ffclK [
-        "void"  -> return null
+        "void"  -> return (ffiDoVoid ffclTarget ffclEnc)
         "bool"  -> return ((ffiRawCall ffclTarget ffclEnc) = 1)
         "int"   -> return (ffiRawCall ffclTarget ffclEnc)
         "ptr"   -> return (ffiRawCall ffclTarget ffclEnc)
@@ -458,7 +463,148 @@ ffiCall: function [ffclLib ffclSym ffclRet ffclSigs ffclArgs] [
 ]
 
 ;-----------------------------------------------------------
+; Native buffers and out-slots (adapter version 3)
+;
+; Pointers are integers (addresses). Independent of the
+; adapter_call text protocol. Locals stay ff-prefixed.
+;-----------------------------------------------------------
+
+ffiAlloc: function [ffN] [
+    ffAlReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_alloc @[ffN]
+]
+
+ffiFree: function [ffP] [
+    ffFrReady: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_free @[ffP]
+]
+
+ffiJoin3: function [ffA ffB ffC] [
+    return (to :string ffA) ++ ";" ++ (to :string ffB) ++ ";" ++ (to :string ffC)
+]
+
+ffiJoin2: function [ffA ffB] [
+    return (to :string ffA) ++ ";" ++ (to :string ffB)
+]
+
+ffiMemI: function [ffOp ffArgs] [
+    ffMi: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_mem @[ffOp ffArgs]
+]
+
+ffiMemS: function [ffOp ffArgs] [
+    ffMt: ffiLoadAdapter
+    call.external: ffiState\adapterLib .expect: :string 'adapter_mem @[ffOp ffArgs]
+]
+
+ffiMemset: function [ffP ffByte ffN] [
+    ffiMemI "memset" (ffiJoin3 ffP ffByte ffN)
+]
+
+ffiCopy: function [ffDst ffSrc ffN] [
+    ffiMemI "copy" (ffiJoin3 ffDst ffSrc ffN)
+]
+
+ffiLoadU8: function [ffP ffOff] [
+    ffiMemI "u8" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadI8: function [ffP ffOff] [
+    ffiMemI "i8" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadU16: function [ffP ffOff] [
+    ffiMemI "u16" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadI16: function [ffP ffOff] [
+    ffiMemI "i16" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadU32: function [ffP ffOff] [
+    ffiMemI "u32" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadI32: function [ffP ffOff] [
+    ffiMemI "i32" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadU64: function [ffP ffOff] [
+    ffiMemI "u64" (ffiJoin2 ffP ffOff)
+]
+
+ffiLoadI64: function [ffP ffOff] [
+    ffiMemI "i64" (ffiJoin2 ffP ffOff)
+]
+
+ffiStoreU8: function [ffP ffOff ffV] [
+    ffiMemI "u8=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreI8: function [ffP ffOff ffV] [
+    ffiMemI "i8=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreU16: function [ffP ffOff ffV] [
+    ffiMemI "u16=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreI16: function [ffP ffOff ffV] [
+    ffiMemI "i16=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreU32: function [ffP ffOff ffV] [
+    ffiMemI "u32=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreI32: function [ffP ffOff ffV] [
+    ffiMemI "i32=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreU64: function [ffP ffOff ffV] [
+    ffiMemI "u64=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiStoreI64: function [ffP ffOff ffV] [
+    ffiMemI "i64=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiLoadF32: function [ffP ffOff] [
+    to :floating (ffiMemS "f32" (ffiJoin2 ffP ffOff))
+]
+
+ffiStoreF32: function [ffP ffOff ffV] [
+    ffiMemI "f32=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiLoadF64: function [ffP ffOff] [
+    to :floating (ffiMemS "f64" (ffiJoin2 ffP ffOff))
+]
+
+ffiStoreF64: function [ffP ffOff ffV] [
+    ffiMemI "f64=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiLoadPtr: function [ffP ffOff] [
+    ffiMemI "ptr" (ffiJoin2 ffP ffOff)
+]
+
+ffiStorePtr: function [ffP ffOff ffV] [
+    ffiMemI "ptr=" (ffiJoin3 ffP ffOff ffV)
+]
+
+ffiLoadCString: function [ffP] [
+    ffLc: ffiLoadAdapter
+    if ffP = 0 [ return null ]
+    call.external: ffiState\adapterLib .expect: :string 'adapter_load_cstr @[ffP]
+]
+
+ffiNullPtr?: function [ffP] [
+    return ffP = 0
+]
+
+;-----------------------------------------------------------
 ; Version info
 ;-----------------------------------------------------------
 
-ffiVersion: "0.1.0"
+ffiVersion: "0.2.0"

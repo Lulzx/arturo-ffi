@@ -1,0 +1,87 @@
+;===========================================================
+; buffer.art
+;
+; Native buffers and char** out-slots. These are the primitives
+; gdal.art uses for RasterIO, geotransforms, and ExportToWkt.
+;===========================================================
+
+import "ffi"
+
+t: #[failures: 0]
+
+check: function [label got expected] [
+    if got = expected [
+        print ["PASS" label]
+    ]
+    if not? (got = expected) [
+        print ["FAIL" label "got:" got "expected:" expected]
+        t\failures: t\failures + 1
+    ]
+]
+
+do [
+    check "adapter version" (ffiAdapterVersion) 3
+
+    buf: ffiAlloc 16
+    check "alloc non-null" (ffiNullPtr? buf) false
+
+    ffiStoreU8 buf 0 65
+    ffiStoreU8 buf 1 66
+    ffiStoreU8 buf 2 0
+    check "load u8" (ffiLoadU8 buf 0) 65
+    check "load cstring" (ffiLoadCString buf) "AB"
+
+    ffiStoreI32 buf 4 0-1
+    check "load i32" (ffiLoadI32 buf 4) 0-1
+    check "load u8 high of -1" (ffiLoadU8 buf 4) 255
+
+    ffiStoreF64 buf 8 3.5
+    check "load f64" (ffiLoadF64 buf 8) 3.5
+
+    ffiMemset buf 7 4
+    check "memset" (ffiLoadU8 buf 0) 7
+    check "memset end" (ffiLoadU8 buf 3) 7
+
+    dst: ffiAlloc 4
+    ffiCopy dst buf 4
+    check "copy" (ffiLoadU8 dst 2) 7
+    ffiFree dst
+
+    ; RasterIO-shaped: fill via C, sum via C, inspect via loads
+    pix: ffiAlloc 4
+    ffiCall "tests/libcprobe.dylib" "probe_fill_u8" "void" ["ptr" "i32" "i32"] @[pix 4 3]
+    check "fill[0]" (ffiLoadU8 pix 0) 3
+    check "fill sum" (ffiCall "tests/libcprobe.dylib" "probe_sum_u8" "i32" ["ptr" "i32"] @[pix 4]) 12
+    ffiFree pix
+
+    ; GDALGetGeoTransform-shaped: double[6] out-buffer
+    gt: ffiAlloc 48
+    ffiCall "tests/libcprobe.dylib" "probe_write_doubles" "void" ["ptr"] @[gt]
+    check "gt[0]" (ffiLoadF64 gt 0) 1.0
+    check "gt[5]" (ffiLoadF64 gt 40) 42.0
+    ffiFree gt
+
+    ; OGR_G_ExportToWkt-shaped: char** out-slot
+    slot: ffiAlloc 8
+    ffiStorePtr slot 0 0
+    rc: ffiCall "tests/libcprobe.dylib" "probe_out_string" "i32" ["ptr"] @[slot]
+    check "out rc" rc 0
+    wktPtr: ffiLoadPtr slot 0
+    check "out ptr non-null" (ffiNullPtr? wktPtr) false
+    check "out string" (ffiLoadCString wktPtr) "hello"
+    ffiCall "tests/libcprobe.dylib" "probe_free" "void" ["ptr"] @[wktPtr]
+    ffiFree slot
+
+    check "null cstring" (ffiLoadCString 0) null
+
+    ffiFree buf
+]
+
+print "-------------------------------------"
+if t\failures = 0 [
+    print "buffer: all tests passed"
+]
+if not? (t\failures = 0) [
+    print ["buffer:" t\failures "failures"]
+    panic "buffer: FAILED"
+]

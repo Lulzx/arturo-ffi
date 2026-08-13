@@ -40,7 +40,7 @@
 
 #include "ffi.h"
 
-#define ADAPTER_VERSION 2
+#define ADAPTER_VERSION 3
 
 /* ------------------------------------------------------------------ */
 /* Static state (valid for the lifetime of one loaded instance)       */
@@ -992,5 +992,233 @@ int64_t adapter_call(const char *target, const char *args) {
         }
     }
     ffi_call(&c->cif, (void (*)(void))c->fn, NULL, avalue);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Native buffers and out-slots (adapter version 3)                   */
+/*                                                                    */
+/* Independent of adapter_call's text protocol. Pointers are int64    */
+/* addresses. Binding generators use these for RasterIO,              */
+/* output doubles, and char** out-strings without a per-library       */
+/* C wrapper. Existing adapter_call / sizeof / error entry points     */
+/* are unchanged.                                                     */
+/* ------------------------------------------------------------------ */
+
+int64_t adapter_alloc(int64_t n) {
+    if (n < 0) {
+        set_error("adapter_alloc: negative size");
+        return 0;
+    }
+    size_t sz = (n == 0) ? (size_t)1 : (size_t)n;
+    void *p = malloc(sz);
+    if (!p) {
+        set_error("adapter_alloc: out of memory");
+        return 0;
+    }
+    memset(p, 0, sz);
+    return (int64_t)(intptr_t)p;
+}
+
+int64_t adapter_free(int64_t p) {
+    if (p) free((void *)(intptr_t)p);
+    return 0;
+}
+
+const char *adapter_load_cstr(int64_t p) {
+    if (!p) return NULL;
+    return (const char *)(intptr_t)p;
+}
+
+/* Multi-operand memory ops. Arturo's call.external only reliably
+ * passes the first integer argument, so everything with more than
+ * one scalar goes through this two-string protocol (same shape as
+ * adapter_call).
+ *
+ *   adapter_mem("u8=",  "ptr;off;val")   store integer
+ *   adapter_mem("u8",   "ptr;off")       load integer → value
+ *   adapter_mem("f64=", "ptr;off;3.5")   store float
+ *   adapter_mem("f64",  "ptr;off")       load float → text in return_buffer
+ *   adapter_mem("ptr=", "ptr;off;val")
+ *   adapter_mem("ptr",  "ptr;off")
+ *   adapter_mem("memset","ptr;byte;n")
+ *   adapter_mem("copy", "dst;src;n")
+ */
+static int mem_need(const char **pp, int64_t *out) {
+    skipws(pp);
+    if (**pp == 0) return 0;
+    *out = parse_i64(pp);
+    if (**pp == ';') (*pp)++;
+    return 1;
+}
+
+static unsigned char *mem_at(int64_t p, int64_t off) {
+    if (!p) return NULL;
+    return (unsigned char *)(intptr_t)p + (size_t)off;
+}
+
+int64_t adapter_mem(const char *op, const char *args) {
+    return_buffer[0] = 0;
+    last_error[0] = 0;
+    if (!op || !args) {
+        set_error("adapter_mem: null");
+        return 0;
+    }
+
+    if (strcmp(op, "memset") == 0) {
+        int64_t p = 0, byte = 0, n = 0;
+        if (!mem_need(&args, &p) || !mem_need(&args, &byte) || !mem_need(&args, &n)) {
+            set_error("adapter_mem: memset args");
+            return 0;
+        }
+        if (p && n > 0) memset((void *)(intptr_t)p, (int)(byte & 0xff), (size_t)n);
+        return 0;
+    }
+    if (strcmp(op, "copy") == 0) {
+        int64_t dst = 0, src = 0, n = 0;
+        if (!mem_need(&args, &dst) || !mem_need(&args, &src) || !mem_need(&args, &n)) {
+            set_error("adapter_mem: copy args");
+            return 0;
+        }
+        if (dst && src && n > 0)
+            memmove((void *)(intptr_t)dst, (const void *)(intptr_t)src, (size_t)n);
+        return 0;
+    }
+
+    int64_t p = 0, off = 0;
+    if (!mem_need(&args, &p) || !mem_need(&args, &off)) {
+        set_error("adapter_mem: ptr;off");
+        return 0;
+    }
+    unsigned char *at = mem_at(p, off);
+    if (!at) {
+        set_error("adapter_mem: null ptr");
+        return 0;
+    }
+
+    if (strcmp(op, "u8=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        uint8_t x = (uint8_t)v;
+        memcpy(at, &x, 1);
+        return 0;
+    }
+    if (strcmp(op, "i8=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        int8_t x = (int8_t)v;
+        memcpy(at, &x, 1);
+        return 0;
+    }
+    if (strcmp(op, "u16=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        uint16_t x = (uint16_t)v;
+        memcpy(at, &x, 2);
+        return 0;
+    }
+    if (strcmp(op, "i16=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        int16_t x = (int16_t)v;
+        memcpy(at, &x, 2);
+        return 0;
+    }
+    if (strcmp(op, "u32=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        uint32_t x = (uint32_t)v;
+        memcpy(at, &x, 4);
+        return 0;
+    }
+    if (strcmp(op, "i32=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        int32_t x = (int32_t)v;
+        memcpy(at, &x, 4);
+        return 0;
+    }
+    if (strcmp(op, "u64=") == 0 || strcmp(op, "i64=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        uint64_t x = (uint64_t)v;
+        memcpy(at, &x, 8);
+        return 0;
+    }
+    if (strcmp(op, "ptr=") == 0) {
+        int64_t v = 0;
+        mem_need(&args, &v);
+        void *x = (void *)(intptr_t)v;
+        memcpy(at, &x, sizeof(void *));
+        return 0;
+    }
+    if (strcmp(op, "f32=") == 0) {
+        double d = 0.0;
+        parse_f64(&args, &d);
+        float x = (float)d;
+        memcpy(at, &x, 4);
+        return 0;
+    }
+    if (strcmp(op, "f64=") == 0) {
+        double d = 0.0;
+        parse_f64(&args, &d);
+        memcpy(at, &d, 8);
+        return 0;
+    }
+
+    if (strcmp(op, "u8") == 0) {
+        uint8_t v;
+        memcpy(&v, at, 1);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "i8") == 0) {
+        int8_t v;
+        memcpy(&v, at, 1);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "u16") == 0) {
+        uint16_t v;
+        memcpy(&v, at, 2);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "i16") == 0) {
+        int16_t v;
+        memcpy(&v, at, 2);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "u32") == 0) {
+        uint32_t v;
+        memcpy(&v, at, 4);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "i32") == 0) {
+        int32_t v;
+        memcpy(&v, at, 4);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "u64") == 0 || strcmp(op, "i64") == 0) {
+        uint64_t v;
+        memcpy(&v, at, 8);
+        return (int64_t)v;
+    }
+    if (strcmp(op, "ptr") == 0) {
+        void *v = NULL;
+        memcpy(&v, at, sizeof(void *));
+        return (int64_t)(intptr_t)v;
+    }
+    if (strcmp(op, "f32") == 0) {
+        float v;
+        memcpy(&v, at, 4);
+        snprintf(return_buffer, sizeof(return_buffer), "%.9g", (double)v);
+        return RET_TEXT();
+    }
+    if (strcmp(op, "f64") == 0) {
+        double v;
+        memcpy(&v, at, 8);
+        snprintf(return_buffer, sizeof(return_buffer), "%.17g", v);
+        return RET_TEXT();
+    }
+
+    set_error("adapter_mem: unknown op");
     return 0;
 }

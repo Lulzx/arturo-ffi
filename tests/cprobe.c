@@ -8,6 +8,7 @@
  */
 
 #include <string.h>
+#include <stdlib.h>
 #include <math.h>
 
 typedef struct { float x, y; } Vec2;
@@ -67,3 +68,39 @@ float probe_vec4_sum(Vec4 v) { return v.m[0] + v.m[1] + v.m[2] + v.m[3]; }
 int probe_bone_parent(Bone b) { return b.parent; }
 
 int probe_bone_namelen(Bone b) { return (int)strlen(b.name); }
+
+void probe_fill_u8(void *p, int n, int v) {
+    if (p && n > 0) memset(p, v, (size_t)n);
+}
+
+int probe_sum_u8(const unsigned char *p, int n) {
+    int s = 0;
+    int i;
+    if (!p || n <= 0) return 0;
+    for (i = 0; i < n; i++) s += p[i];
+    return s;
+}
+
+void probe_write_doubles(double *out) {
+    if (!out) return;
+    out[0] = 1.0;
+    out[1] = 0.0;
+    out[2] = 0.0;
+    out[3] = 0.0;
+    out[4] = 1.0;
+    out[5] = 42.0;
+}
+
+int probe_out_string(char **out) {
+    char *s;
+    if (!out) return 1;
+    s = (char *)malloc(6);
+    if (!s) return 1;
+    memcpy(s, "hello", 6);
+    *out = s;
+    return 0;
+}
+
+void probe_free(void *p) {
+    free(p);
+}
