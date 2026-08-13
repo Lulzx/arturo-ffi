@@ -32,6 +32,12 @@
  * statically linked.
  */
 
+/* glibc exposes RTLD_DEFAULT only with GNU extensions enabled. Define this
+ * before any system header so Linux builds can resolve unqualified symbols. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
