@@ -1007,11 +1007,9 @@ static CachedCall *cache_get(const char *target) {
  *   - void returns 0
  *   - floating/string/struct results are a pointer into return_buffer
  */
-int64_t adapter_call(const char *target, const char *args) {
-    arena_reset();
-    return_buffer[0] = 0;
-    last_error[0] = 0;
-
+/* Single call: parse args, resolve, ffi_call. Shared by adapter_call and
+ * adapter_batch. `args` must be a NUL-terminated string for the last value. */
+static int64_t do_call(const char *target, const char *args) {
     if (!target || !args) { set_error("null args"); return 0; }
 
     CachedCall *c = cache_get(target);
@@ -1124,6 +1122,50 @@ int64_t adapter_call(const char *target, const char *args) {
         }
     }
     ffi_call(&c->cif, (void (*)(void))c->fn, NULL, avalue);
+    return 0;
+}
+
+int64_t adapter_call(const char *target, const char *args) {
+    arena_reset();
+    return_buffer[0] = 0;
+    last_error[0] = 0;
+    return do_call(target, args);
+}
+
+/* Execute a script of calls in ONE adapter crossing.
+ *
+ *   script = "target\nargs\ntarget\nargs..."  (alternating lines)
+ *
+ * Every call shares the same arena and the single return_buffer; it is
+ * intended for void drawing calls. Returns 0.
+ */
+int64_t adapter_batch(const char *script) {
+    arena_reset();
+    return_buffer[0] = 0;
+    last_error[0] = 0;
+    if (!script) return 0;
+
+    const char *p = script;
+    int line = 0;
+    char target[2048];
+    static char argline[16384];
+    for (;;) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (line % 2 == 0) {
+            if (len >= sizeof(target)) len = sizeof(target) - 1;
+            memcpy(target, p, len);
+            target[len] = 0;
+        } else {
+            if (len >= sizeof(argline)) len = sizeof(argline) - 1;
+            memcpy(argline, p, len);
+            argline[len] = 0;
+            do_call(target, argline);
+        }
+        if (!nl) break;
+        p = nl + 1;
+        line++;
+    }
     return 0;
 }
 

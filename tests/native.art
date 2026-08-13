@@ -92,6 +92,15 @@ do [
 
     ; adapter metadata
     check "adapter version" (ffiAdapterVersion) 3
+
+    ; adapter_batch: many calls in a single crossing
+    bsScript: (probe ++ "::probe_sum3|i32|i32,i32,i32\n1;2;3\n") ++
+              (probe ++ "::probe_strlen|i32|str\n\"hello\"\n") ++
+              (probe ++ "::probe_noop|void|\n\n")
+    bsResult: call.external: ffiFindAdapter.expect: :integer 'adapter_batch @[bsScript]
+    check "adapter_batch executes" bsResult 0
+    bsError: call.external: ffiFindAdapter.expect: :string 'adapter_error @[]
+    check "adapter_batch leaves no error" bsError ""
 ]
 
 print "-------------------------------------"
