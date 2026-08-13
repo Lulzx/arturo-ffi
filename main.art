@@ -103,6 +103,11 @@ ffiRawCallS: function [ffSTarget ffSArgs] [
 
 ; C probe library built by `make probe` (extension is OS-specific)
 ffiProbeLib: function [] [
+    ffEnvKeys: keys env
+    if contains? ffEnvKeys "ARTURO_FFI_PROBE" [
+        ffProbeEnv: get env "ARTURO_FFI_PROBE"
+        if not? (null = ffProbeEnv) [ return ffProbeEnv ]
+    ]
     ffOs: to :string (sys\os)
     ffCwd: get env "PWD"
     if ffOs = "Linux" [ return ffCwd ++ "/tests/libcprobe.so" ]
