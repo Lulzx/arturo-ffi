@@ -20,6 +20,8 @@ check: function [label got expected] [
 ]
 
 do [
+    probe: ffiProbeLib
+
     check "adapter version" (ffiAdapterVersion) 3
 
     buf: ffiAlloc 16
@@ -49,14 +51,14 @@ do [
 
     ; RasterIO-shaped: fill via C, sum via C, inspect via loads
     pix: ffiAlloc 4
-    ffiCall "tests/libcprobe.dylib" "probe_fill_u8" "void" ["ptr" "i32" "i32"] @[pix 4 3]
+    ffiCall probe "probe_fill_u8" "void" ["ptr" "i32" "i32"] @[pix 4 3]
     check "fill[0]" (ffiLoadU8 pix 0) 3
-    check "fill sum" (ffiCall "tests/libcprobe.dylib" "probe_sum_u8" "i32" ["ptr" "i32"] @[pix 4]) 12
+    check "fill sum" (ffiCall probe "probe_sum_u8" "i32" ["ptr" "i32"] @[pix 4]) 12
     ffiFree pix
 
     ; GDALGetGeoTransform-shaped: double[6] out-buffer
     gt: ffiAlloc 48
-    ffiCall "tests/libcprobe.dylib" "probe_write_doubles" "void" ["ptr"] @[gt]
+    ffiCall probe "probe_write_doubles" "void" ["ptr"] @[gt]
     check "gt[0]" (ffiLoadF64 gt 0) 1.0
     check "gt[5]" (ffiLoadF64 gt 40) 42.0
     ffiFree gt
@@ -64,12 +66,12 @@ do [
     ; OGR_G_ExportToWkt-shaped: char** out-slot
     slot: ffiAlloc 8
     ffiStorePtr slot 0 0
-    rc: ffiCall "tests/libcprobe.dylib" "probe_out_string" "i32" ["ptr"] @[slot]
+    rc: ffiCall probe "probe_out_string" "i32" ["ptr"] @[slot]
     check "out rc" rc 0
     wktPtr: ffiLoadPtr slot 0
     check "out ptr non-null" (ffiNullPtr? wktPtr) false
     check "out string" (ffiLoadCString wktPtr) "hello"
-    ffiCall "tests/libcprobe.dylib" "probe_free" "void" ["ptr"] @[wktPtr]
+    ffiCall probe "probe_free" "void" ["ptr"] @[wktPtr]
     ffiFree slot
 
     check "null cstring" (ffiLoadCString 0) null

@@ -29,6 +29,8 @@ check: function [label got expected] [
 ]
 
 do [
+    probe: ffiProbeLib
+
     ; libm: math functions, by name
     check "cos(0.0)" (ffiCall "m" "cos" "f64" ["f64"] @[0.0]) 1.0
     check "sqrt(9.0)" (ffiCall "m" "sqrt" "f64" ["f64"] @[9.0]) 3.0
@@ -36,28 +38,28 @@ do [
     check "sin(0.0)" (ffiCall "m" "sin" "f64" ["f64"] @[0.0]) 0.0
 
     ; C probe library: integers, floats, strings
-    check "probe_add" (ffiCall "tests/libcprobe.dylib" "probe_add" "i32" ["i32" "i32"] @[2 3]) 5
-    check "probe_sum3" (ffiCall "tests/libcprobe.dylib" "probe_sum3" "i32" ["i32" "i32" "i32"] @[1 2 3]) 6
-    check "probe_half" (ffiCall "tests/libcprobe.dylib" "probe_half" "f32" ["f32"] @[7.0]) 3.5
-    check "probe_strlen" (ffiCall "tests/libcprobe.dylib" "probe_strlen" "i32" ["str"] @["hello"]) 5
-    check "probe_streq true" (ffiCall "tests/libcprobe.dylib" "probe_streq" "bool" ["str" "str"] @["abc" "abc"]) true
-    check "probe_streq false" (ffiCall "tests/libcprobe.dylib" "probe_streq" "bool" ["str" "str"] @["abc" "xyz"]) false
+    check "probe_add" (ffiCall probe "probe_add" "i32" ["i32" "i32"] @[2 3]) 5
+    check "probe_sum3" (ffiCall probe "probe_sum3" "i32" ["i32" "i32" "i32"] @[1 2 3]) 6
+    check "probe_half" (ffiCall probe "probe_half" "f32" ["f32"] @[7.0]) 3.5
+    check "probe_strlen" (ffiCall probe "probe_strlen" "i32" ["str"] @["hello"]) 5
+    check "probe_streq true" (ffiCall probe "probe_streq" "bool" ["str" "str"] @["abc" "abc"]) true
+    check "probe_streq false" (ffiCall probe "probe_streq" "bool" ["str" "str"] @["abc" "xyz"]) false
 
     ; struct by value: argument and return (referenced by name)
-    v: ffiCall "tests/libcprobe.dylib" "probe_make_vec2" "Vec2" ["f32" "f32"] @[3.0 4.0]
+    v: ffiCall probe "probe_make_vec2" "Vec2" ["f32" "f32"] @[3.0 4.0]
     check "probe_make_vec2.x" (to :string v\x) "3.0"
     check "probe_make_vec2.y" (to :string v\y) "4.0"
 
-    check "probe_vec2_len" (ffiCall "tests/libcprobe.dylib" "probe_vec2_len" "f32" ["Vec2"] @[#[x: 3.0 y: 4.0]]) 5.0
+    check "probe_vec2_len" (ffiCall probe "probe_vec2_len" "f32" ["Vec2"] @[#[x: 3.0 y: 4.0]]) 5.0
 
-    sum: ffiCall "tests/libcprobe.dylib" "probe_vec2_add" "Vec2" ["Vec2" "Vec2"] @[#[x: 1.0 y: 2.0] #[x: 10.0 y: 20.0]]
+    sum: ffiCall probe "probe_vec2_add" "Vec2" ["Vec2" "Vec2"] @[#[x: 1.0 y: 2.0] #[x: 10.0 y: 20.0]]
     check "probe_vec2_add.x" (to :string sum\x) "11.0"
     check "probe_vec2_add.y" (to :string sum\y) "22.0"
 
     ; struct with char[32] and array field
-    check "probe_bone_parent" (ffiCall "tests/libcprobe.dylib" "probe_bone_parent" "i32" ["Bone"] @[#[name: "root" parent: 7]]) 7
-    check "probe_bone_namelen" (ffiCall "tests/libcprobe.dylib" "probe_bone_namelen" "i32" ["Bone"] @[#[name: "root" parent: 7]]) 4
-    check "probe_vec4_sum" (ffiCall "tests/libcprobe.dylib" "probe_vec4_sum" "f32" ["Vec4"] @[#[m: [1.0 2.0 3.0 4.0]]]) 10.0
+    check "probe_bone_parent" (ffiCall probe "probe_bone_parent" "i32" ["Bone"] @[#[name: "root" parent: 7]]) 7
+    check "probe_bone_namelen" (ffiCall probe "probe_bone_namelen" "i32" ["Bone"] @[#[name: "root" parent: 7]]) 4
+    check "probe_vec4_sum" (ffiCall probe "probe_vec4_sum" "f32" ["Vec4"] @[#[m: [1.0 2.0 3.0 4.0]]]) 10.0
 ]
 
 print "-------------------------------------"

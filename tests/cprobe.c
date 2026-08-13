@@ -29,6 +29,12 @@ double probe_double(double x) { return x * 2.0; }
 
 int probe_strlen(const char *s) { return (int)strlen(s); }
 
+const char *probe_null_str(void) { return NULL; }
+
+const char *probe_empty_str(void) { return ""; }
+
+const char *probe_hello_str(void) { return "hello"; }
+
 int probe_streq(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
 void probe_noop(void) { }

@@ -10,8 +10,17 @@
 native:
 	bash native/build.sh
 
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
+PROBE_FLAGS := -dynamiclib
+PROBE_LIB := tests/libcprobe.dylib
+else
+PROBE_FLAGS := -shared -fPIC
+PROBE_LIB := tests/libcprobe.so
+endif
+
 probe:
-	cc -O2 -dynamiclib -o tests/libcprobe.dylib tests/cprobe.c
+	cc -O2 $(PROBE_FLAGS) -o $(PROBE_LIB) tests/cprobe.c
 
 test: native probe
 	./tests/run_tests.sh

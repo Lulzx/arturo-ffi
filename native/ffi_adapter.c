@@ -977,7 +977,12 @@ int64_t adapter_call(const char *target, const char *args) {
             case TK_STR: {
                 unsigned char *buf = NULL;
                 ffi_call(&c->cif, (void (*)(void))c->fn, &buf, avalue);
-                if (!buf) return RET_TEXT();
+                if (!buf) {
+                    /* C NULL, not "". Bindings map SOH to Arturo null. */
+                    return_buffer[0] = 1;
+                    return_buffer[1] = 0;
+                    return RET_TEXT();
+                }
                 strncpy(return_buffer, (char *)buf, sizeof(return_buffer) - 1);
                 return_buffer[sizeof(return_buffer) - 1] = 0;
                 return RET_TEXT();

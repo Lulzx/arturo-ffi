@@ -101,6 +101,14 @@ ffiRawCallS: function [ffSTarget ffSArgs] [
     call.external: ffiState\adapterLib .expect: :string 'adapter_call @[ffSTarget ffSArgs]
 ]
 
+; C probe library built by `make probe` (extension is OS-specific)
+ffiProbeLib: function [] [
+    ffOs: to :string (sys\os)
+    if ffOs = "Linux" [ return "tests/libcprobe.so" ]
+    if ffOs = "Windows" [ return "tests/libcprobe.dll" ]
+    return "tests/libcprobe.dylib"
+]
+
 ffiError: function [] [
     ffErrReady: ffiLoadAdapter
     call.external: ffiState\adapterLib .expect: :string 'adapter_error @[]
@@ -448,6 +456,12 @@ ffiAsBool: function [ffV] [
     return (ffV = 1)
 ]
 
+; C NULL const char* is encoded as SOH by the adapter
+ffiNullStr: function [ffnsS] [
+    if ffnsS = (to :string (to :char 1)) [ return null ]
+    return ffnsS
+]
+
 ffiDoVoid: function [ffcvT ffcvA] [
     ffiRawCall ffcvT ffcvA
     return null
@@ -467,7 +481,7 @@ ffiCall: function [ffclLib ffclSym ffclRet ffclSigs ffclArgs] [
         "bool"  -> return ((ffiRawCall ffclTarget ffclEnc) = 1)
         "int"   -> return (ffiRawCall ffclTarget ffclEnc)
         "ptr"   -> return (ffiRawCall ffclTarget ffclEnc)
-        "str"   -> return (ffiRawCallS ffclTarget ffclEnc)
+        "str"   -> return (ffiNullStr (ffiRawCallS ffclTarget ffclEnc))
         "float" -> return (to :floating (ffiRawCallS ffclTarget ffclEnc))
     ]
     return (ffiDecodeValue ffclRet (ffiRawCallS ffclTarget ffclEnc))
