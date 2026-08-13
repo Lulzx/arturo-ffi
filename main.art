@@ -599,6 +599,12 @@ ffiLoadCString: function [ffP] [
     call.external: ffiState\adapterLib .expect: :string 'adapter_load_cstr @[ffP]
 ]
 
+ffiStoreCString: function [ffP ffStr] [
+    ffLs: ffiLoadAdapter
+    if ffP = 0 [ return 0 ]
+    call.external: ffiState\adapterLib .expect: :integer 'adapter_store_cstr @[ffP ffStr]
+]
+
 ffiNullPtr?: function [ffP] [
     return ffP = 0
 ]

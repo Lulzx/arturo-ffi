@@ -1030,6 +1030,17 @@ const char *adapter_load_cstr(int64_t p) {
     return (const char *)(intptr_t)p;
 }
 
+/* Copy a NUL-terminated string into the buffer at p (caller ensures
+ * capacity). Mirrors adapter_load_cstr; used to build CSL argv lists
+ * and to persist Arturo strings in C memory.
+ */
+int64_t adapter_store_cstr(int64_t p, const char *s) {
+    if (!p || !s) return 0;
+    size_t n = strlen(s) + 1;
+    memcpy((void *)(intptr_t)p, s, n);
+    return (int64_t)n;
+}
+
 /* Multi-operand memory ops. Arturo's call.external only reliably
  * passes the first integer argument, so everything with more than
  * one scalar goes through this two-string protocol (same shape as
