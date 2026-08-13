@@ -32,6 +32,12 @@
  * statically linked.
  */
 
+/* glibc exposes RTLD_DEFAULT only with GNU extensions enabled. Define this
+ * before any system header so Linux builds can resolve unqualified symbols. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -101,7 +107,8 @@ static void *lib_resolve(const char *name) {
 
     /* conventional names */
     const char *fmts[] = {
-        "lib%s.dylib", "lib%s.so", "lib%s", "%s.dylib", "%s.so", "%s", NULL
+        "lib%s.dylib", "lib%s.so", "lib%s.so.6", "lib%s",
+        "%s.dylib", "%s.so", "%s.so.6", "%s", NULL
     };
     for (int i = 0; fmts[i]; i++) {
         snprintf(buf, sizeof(buf), fmts[i], name);
@@ -140,6 +147,9 @@ static void *lib_resolve(const char *name) {
         void *h = try_dlopen(buf);
         if (h) return h;
         snprintf(buf, sizeof(buf), "%s/lib%s.so", sysdirs[d], name);
+        h = try_dlopen(buf);
+        if (h) return h;
+        snprintf(buf, sizeof(buf), "%s/lib%s.so.6", sysdirs[d], name);
         h = try_dlopen(buf);
         if (h) return h;
     }
