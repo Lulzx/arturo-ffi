@@ -36,6 +36,9 @@ do [
     check "sqrt(9.0)" (ffiCall "m" "sqrt" "f64" ["f64"] @[9.0]) 3.0
     check "pow(2.0, 10.0)" (ffiCall "m" "pow" "f64" ["f64" "f64"] @[2.0 10.0]) 1024.0
     check "sin(0.0)" (ffiCall "m" "sin" "f64" ["f64"] @[0.0]) 0.0
+    if (sys\os) = "Linux" [
+        check "versioned libm" (ffiCall "m.so.6" "cos" "f64" ["f64"] @[0.0]) 1.0
+    ]
 
     ; C probe library: integers, floats, strings
     check "probe_add" (ffiCall probe "probe_add" "i32" ["i32" "i32"] @[2 3]) 5
